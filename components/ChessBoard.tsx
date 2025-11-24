@@ -10,7 +10,7 @@ interface ChessBoardProps {
   pieceTheme: PieceTheme;
   flipped: boolean;
   hintMove?: HintMove;
-  bestMove?: HintMove; // New prop for engine best move
+  bestMove?: HintMove;
   playerColor?: 'w' | 'b';
   allowPreMove?: boolean;
   preMove?: PreMove;
@@ -37,6 +37,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 }) => {
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [possibleMoves, setPossibleMoves] = useState<Move[]>([]);
+  const [pendingPromotion, setPendingPromotion] = useState<{from: Square, to: Square} | null>(null);
   
   const fen = game.fen();
   const board = game.board();
@@ -67,16 +68,39 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     e.preventDefault();
     setSelectedSquare(null);
     setPossibleMoves([]);
+    setPendingPromotion(null);
     if (onPreMove) onPreMove(null);
   };
 
+  const finalizePromotion = (promotionPiece: string) => {
+    if (pendingPromotion) {
+        onMove(pendingPromotion.from, pendingPromotion.to, promotionPiece);
+        setPendingPromotion(null);
+        setSelectedSquare(null);
+        setPossibleMoves([]);
+    }
+  };
+
   const handleSquareClick = (square: Square) => {
+    // 0. If Promotion Modal is open, ignore clicks on board
+    if (pendingPromotion) return;
+
     // 1. Normal Move Logic (My Turn)
     if (isMyTurn) {
         // If click on a possible move destination
         const move = possibleMoves.find(m => m.to === square);
         if (move && selectedSquare) {
-            const success = onMove(selectedSquare, square, 'q'); // Auto-promote to Queen for simplicity in click-to-move
+            // CHECK FOR PROMOTION
+            const piece = game.get(selectedSquare);
+            const isPawn = piece && piece.type === 'p';
+            const isPromotionRank = (piece.color === 'w' && square[1] === '8') || (piece.color === 'b' && square[1] === '1');
+
+            if (isPawn && isPromotionRank) {
+                setPendingPromotion({ from: selectedSquare, to: square });
+                return;
+            }
+
+            const success = onMove(selectedSquare, square, 'q'); 
             if (success) {
                 setSelectedSquare(null);
                 setPossibleMoves([]);
@@ -110,6 +134,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         // If clicking a destination for a pre-move
         const ghostMove = possibleMoves.find(m => m.to === square);
         if (ghostMove && selectedSquare) {
+            // For pre-moves, we default to Queen to keep it fast, or we could add complex logic.
+            // Standard behavior is usually Auto-Queen for pre-moves.
             onPreMove({ from: selectedSquare, to: square, promotion: 'q' });
             setSelectedSquare(null);
             setPossibleMoves([]);
@@ -125,31 +151,23 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 setPossibleMoves([]);
             } else {
                 setSelectedSquare(square);
-                // To find valid "moves" for UI dots when it's not our turn, 
-                // we construct a fake game state where it IS our turn.
+                // To find valid "moves" for UI dots when it's not our turn
                 try {
                     const ghostGame = new Chess(game.fen());
-                    // Hack: manipulate the FEN to swap the turn color to allow move calculation
                     const fenParts = game.fen().split(' ');
-                    fenParts[1] = playerColor; // Set turn to player
-                    // We also need to fix en passant target if any, but usually valid moves are enough locally
-                    // This might fail if the position is illegal for the other side (e.g. king captured),
-                    // but usually acceptable for UI hints.
+                    fenParts[1] = playerColor; 
                     const ghostFen = fenParts.join(' ');
                     
-                    // We load this purely to calculate pseudo-legal moves for the piece
                     ghostGame.load(ghostFen); 
                     const moves = ghostGame.moves({ square, verbose: true }) as Move[];
                     setPossibleMoves(moves);
                 } catch (e) {
-                    // If FEN manipulation fails, just allow clicking anywhere? No, safer to show no moves.
                     setPossibleMoves([]);
                 }
             }
             return;
         }
 
-        // Cancel pre-move if clicking elsewhere
         onPreMove(null);
         setSelectedSquare(null);
         setPossibleMoves([]);
@@ -194,19 +212,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isCapture = isPossibleMove && piece;
             const isCheckSquare = square === kingSquare;
 
-            // Hint Logic (Book)
             const isHintSource = hintMove?.from === square;
             const isHintTarget = hintMove?.to === square;
-
-            // Best Move Logic (Engine)
             const isBestMoveSource = bestMove?.from === square;
             const isBestMoveTarget = bestMove?.to === square;
-
-            // Pre-Move Logic
             const isPreMoveSource = preMove?.from === square;
             const isPreMoveTarget = preMove?.to === square;
 
-            // Annotation Logic
             const annotation = isLastMoveTo && lastMoveAnnotation ? getAnnotationStyle(lastMoveAnnotation) : null;
 
             return (
@@ -221,7 +233,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   <div className="absolute inset-0" style={{ backgroundColor: boardTheme.highlight }} />
                 )}
                 
-                {/* Check Highlight */}
                 {isCheckSquare && (
                    <div 
                      className="absolute inset-0" 
@@ -231,12 +242,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                    />
                 )}
 
-                {/* Pre-Move Highlight (Red) */}
                 {(isPreMoveSource || isPreMoveTarget) && (
                    <div className="absolute inset-0" style={{ backgroundColor: 'rgba(235, 97, 80, 0.5)' }} />
                 )}
 
-                {/* --- Engine Best Move Highlight (Green) --- */}
                 {isBestMoveSource && (
                   <div className="absolute inset-0 border-2 border-green-500/50 rounded opacity-60" />
                 )}
@@ -247,7 +256,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   </div>
                 )}
 
-                {/* --- Book Hint Highlight (Blue - Overrides Green if overlaps) --- */}
                 {isHintSource && (
                   <div className="absolute inset-0 bg-blue-500/40 animate-pulse" />
                 )}
@@ -305,6 +313,29 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             );
           })
         ))}
+        
+        {/* Promotion Modal Overlay */}
+        {pendingPromotion && (
+            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] animate-fade-in">
+                <div className="bg-[#262421] p-3 rounded-xl shadow-2xl border-2 border-[#81b64c] flex gap-2 animate-bounce-in">
+                    {(['q', 'r', 'b', 'n'] as const).map((pType) => (
+                        <button
+                            key={pType}
+                            onClick={() => finalizePromotion(pType)}
+                            className="w-12 h-12 md:w-16 md:h-16 bg-[#3C3B39] hover:bg-[#81b64c] rounded-lg flex items-center justify-center transition-all transform hover:scale-110 shadow-lg border border-transparent hover:border-white"
+                        >
+                            <div className="w-[80%] h-[80%]">
+                                <Piece 
+                                    type={pType} 
+                                    color={game.turn()} // The piece color matches the current turn
+                                    themeCode={pieceTheme.code}
+                                />
+                            </div>
+                        </button>
+                    ))}
+                </div>
+            </div>
+        )}
       </div>
     </div>
   );
